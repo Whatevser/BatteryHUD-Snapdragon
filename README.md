@@ -181,18 +181,15 @@ BatteryHud always displays the **actual battery percentage** reported by Windows
 It does not set charging limits, override them, or rescale an OEM-capped 80% into 100%.
 Use **MyASUS** to configure the charge limit and any temporary charge-to-full bypass.
 
-Old `ChargeLimit` settings are removed from `config.json` when the new version first
-loads it. If you previously activated BatteryHud's bypass, check your desired cap in
-MyASUS when upgrading: BatteryHud deliberately makes **no** ASUS firmware or registry
-changes, including attempts to restore an old bypass.
+BatteryHud makes **no** ASUS firmware or registry changes. Any unknown keys left in older
+`config.json` files are safely ignored.
 
 ### Administrator permissions
 
-BatteryHud's remaining features run without requiring administrator elevation.
-Autostart uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` for the current
-user. Existing elevated `BatteryHud` logon tasks from old versions are migrated to
-ordinary autostart automatically when launched elevated once; if the app is running
-without administrator rights, remove the legacy task from Task Scheduler manually.
+BatteryHud runs without requiring administrator elevation.
+Autostart uses `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` for the current user.
+If you upgraded from an older pre-0.3.4 build that created an elevated `BatteryHud` logon
+task, remove that task manually from Task Scheduler.
 
 ## Appearance
 
@@ -295,12 +292,7 @@ Windows 10 four-position slider. Adding it as a fourth segment would be a small 
   driver rejects them. On panels with dynamic refresh (DRR) Windows may re-arbitrate the rate
   on its own afterwards.
 - **Brightness** requires the panel to expose WMI brightness control. If not, the section says
-  so rather than showing a dead slider. External monitors over DDC/CI are stubbed in
-  `BrightnessService.EnumerateExternal` and gated behind
-  `Sections.ExternalMonitorBrightness` — wire-up in the flyout is left as an easy first PR.
-  Heads-up for whoever picks it up: the stub finds each monitor with `MonitorFromPoint` at
-  the display's width/2, height/2 *without its desktop position*, so every display resolves to
-  the primary. Carry `dmPosition` through `DisplayTarget` first.
+  so rather than showing a dead slider.
 - **CSV logging** always writes `.` as the decimal separator, whatever the Windows locale,
   so the file opens correctly in any spreadsheet.
 
@@ -317,7 +309,7 @@ src/
   BatteryService.cs    battery IOCTLs, sampling, rate smoothing, session stats, CSV
   PowerModeService.cs  Windows 11 power mode overlay, per power source
   DisplayService.cs    display enumeration and refresh-rate switching
-  BrightnessService.cs WMI panel brightness + DDC/CI scaffolding
+  BrightnessService.cs WMI panel brightness and live WMI change watcher
   TrayIconRenderer.cs  GDI+ battery icon with fill level and plug glyph
   Widgets.cs           hand-drawn WPF controls (sparkline, slider, segments, toggles)
   ColorPicker.cs       HSV square + hue strip + presets, all drawn in OnRender
@@ -349,6 +341,27 @@ driven from `config.json` without resource dictionaries to fight.
 ---
 
 ## Changelog
+
+### 0.4.0
+
+- **Battery telemetry & ETA:**
+  - Re-acquire changed battery tags with an immediate retry, and close stale battery device handles on IOCTL failure so telemetry recovers automatically after sleep/resume or driver resets instead of staying stuck in 0 W fallback mode.
+  - Fixed unsigned integer underflow in `TimeRemaining()` when reported capacity exceeds `FullChargedCapacity`.
+  - Synchronized `Latest` and `SessionStats()` reads and aligned rounded "Full" percentage checks (`>= 99%`) between the flyout and tray tooltip.
+- **Brightness & Night Light:**
+  - Replaced the overlapping brightness echo-suppression delay with a monotonic write generation counter so rapid drags no longer fight WMI echoes.
+  - Stopped polling WMI brightness every second while the flyout is open; WMI events handle live updates and brightness now catches up on open only.
+  - Properly disposed WMI `ManagementObjectCollection` instances from `ManagementObjectSearcher.Get()`.
+  - Hardened Night Light's CloudStore LEB128 timestamp increment so it never carries past the varint terminator into adjacent Bond bytes, and guarded inner length subtraction against underflow.
+- **Flyout positioning, live sync & controls:**
+  - Anchored the flyout and tray menu to the cursor position captured on open so content height changes (e.g., wrapped session text) resize in place instead of jumping to wherever the mouse moved.
+  - Queried target-monitor DPI via `GetDpiForMonitor` for accurate placement on mixed-DPI multi-monitor setups, added left/right taskbar edge handling, and updated `DWMWA_BORDER_COLOR` in `RefreshBackdrop()`.
+  - Dynamically synced Night Light setup → toggle transitions, display/refresh-rate changes (hot-plug and external edits), and Power Mode base-plan eligibility; reverted failed power-mode clicks and cleared stale error notes on success.
+  - Fixed flyout separator visibility when `NightLight` is the only control or when all upper sections are hidden.
+  - Cleared drag state on `LostMouseCapture` in `TrackSlider`, `SvSquare`, and `HueBar`; fixed `TrackSlider` mouse-wheel scrolling stalling on sparse discrete brightness levels; required press + release on `ToggleSwitch`.
+- **Reliability & cleanup:**
+  - Made `config.json` saves atomic (write temp file + replace), synchronized `ConfigWatcher` and `ThemeWatcher` against disposal races, switched watcher UI callbacks to `Dispatcher.BeginInvoke` with an exit guard, and cleanly released the single-instance mutex on shutdown.
+  - Removed obsolete pre-0.3.4 `ChargeLimit` config migration, legacy elevated scheduled-task (`schtasks.exe`) migration, unwired DDC/CI external-monitor scaffolding, unused `FlatDropDown` control, redundant battery/theme fields, and ~120 lines of unused Win32 P/Invokes and constants.
 
 ### 0.3.4
 

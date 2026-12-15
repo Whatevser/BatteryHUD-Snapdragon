@@ -61,5 +61,5 @@ jobs:
             Write-Host "Release $tag already exists; not overwriting the published binary."
             exit 0
           }
-          gh release create $tag publish/win-arm64/BatteryHud.exe --title "BatteryHud $tag (Windows ARM64)" --notes "Charge-limit controls and 80%-as-100% rescaling removed; use MyASUS for all charging-limit settings. Actual battery percentages, normal-user autostart, and improved rate smoothing. Framework-dependent Windows ARM64 EXE; requires .NET 10 Desktop Runtime ARM64." --target $env:GITHUB_SHA
+          gh release create $tag publish/win-arm64/BatteryHud.exe --title "BatteryHud $tag (Windows ARM64)" --notes "Bug fixes across battery telemetry recovery, charging ETA calculation, brightness drag/WMI handling, Night Light varint safety, flyout anchoring & multi-monitor DPI placement, live control syncing, atomic config saving, and shutdown thread safety. Removed obsolete legacy migrations, dead UI controls, and unused Win32 interop. Framework-dependent Windows ARM64 EXE; requires .NET 10 Desktop Runtime ARM64." --target $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -21,6 +21,7 @@ public abstract class HudWindow : Window
     protected readonly AppConfig Cfg;
     protected readonly Palette Pal;
     private readonly bool _toolWindow;
+    private Native.POINT? _lastAnchor;
 
     /// <summary>Set by subclasses so the fallback can make it opaque if blurring fails.</summary>
     protected Border? RootBorder { get; set; }
@@ -63,25 +64,14 @@ public abstract class HudWindow : Window
             Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, new IntPtr(ex | Native.WS_EX_TOOLWINDOW));
         }
 
-        int dark = Pal.Dark ? 1 : 0;
+        int dark = 1;
         Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
 
         int corner = Cfg.Appearance.CornerRadius <= 0 ? Native.DWMWCP_DONOTROUND
                    : Cfg.Appearance.CornerRadius <= 6 ? Native.DWMWCP_ROUNDSMALL
                    : Native.DWMWCP_ROUND;
         Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-
-        if (Cfg.Appearance.BorderColor.Equals("none", StringComparison.OrdinalIgnoreCase))
-        {
-            uint none = Native.DWMWA_COLOR_NONE;
-            Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_BORDER_COLOR, ref none, sizeof(uint));
-        }
-        else
-        {
-            var c = ConfigStore.ParseColor(Cfg.Appearance.BorderColor, Colors.Gray);
-            uint bgr = (uint)(c.R | (c.G << 8) | (c.B << 16));
-            Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_BORDER_COLOR, ref bgr, sizeof(uint));
-        }
+        ApplyBorderColor(hwnd);
 
         // WPF must not paint an opaque surface or the blur never shows through.
         if (src is not null) src.CompositionTarget.BackgroundColor = Colors.Transparent;
@@ -115,6 +105,7 @@ public abstract class HudWindow : Window
                    : Cfg.Appearance.CornerRadius <= 6 ? Native.DWMWCP_ROUNDSMALL
                    : Native.DWMWCP_ROUND;
         Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+        ApplyBorderColor(hwnd);
 
         if (ApplyAcrylic(hwnd, pal.GlassTint, pal.Blur))
         {
@@ -124,6 +115,21 @@ public abstract class HudWindow : Window
         {
             if (RootBorder is not null) RootBorder.Background = pal.OpaqueBrush;
             if (src is not null) src.CompositionTarget.BackgroundColor = pal.Opaque;
+        }
+    }
+
+    private void ApplyBorderColor(IntPtr hwnd)
+    {
+        if (Cfg.Appearance.BorderColor.Equals("none", StringComparison.OrdinalIgnoreCase))
+        {
+            uint none = Native.DWMWA_COLOR_NONE;
+            Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_BORDER_COLOR, ref none, sizeof(uint));
+        }
+        else
+        {
+            var c = ConfigStore.ParseColor(Cfg.Appearance.BorderColor, Colors.Gray);
+            uint bgr = (uint)(c.R | (c.G << 8) | (c.B << 16));
+            Native.DwmSetWindowAttribute(hwnd, Native.DWMWA_BORDER_COLOR, ref bgr, sizeof(uint));
         }
     }
 
@@ -168,25 +174,35 @@ public abstract class HudWindow : Window
 
     // ---------------------------------------------------------------- placement
 
+    /// <summary>Captures the current cursor position so subsequent resize/layout passes stay anchored to it.</summary>
+    protected void CaptureAnchorPoint()
+    {
+        if (Native.GetCursorPos(out var pt)) _lastAnchor = pt;
+    }
+
     /// <summary>
     /// Puts the window next to the cursor, on the opposite side of the screen from the
     /// taskbar, clamped into the work area. Size is left to WPF (SWP_NOSIZE).
     /// </summary>
     protected void PositionNearCursor(bool centreOnCursor)
     {
+        CaptureAnchorPoint();
+        RepositionAtLastAnchor(centreOnCursor);
+    }
+
+    /// <summary>
+    /// Re-clamps the window at the anchor point captured when it opened, without chasing the
+    /// mouse cursor if content height changes later.
+    /// </summary>
+    protected void RepositionAtLastAnchor(bool centreOnPoint)
+    {
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
 
-        uint dpi;
-        try { dpi = Native.GetDpiForWindow(hwnd); } catch { dpi = 96; }
-        if (dpi == 0) dpi = 96;
-        double scale = dpi / 96.0;
+        Native.POINT pt;
+        if (_lastAnchor.HasValue) pt = _lastAnchor.Value;
+        else Native.GetCursorPos(out pt);
 
-        int w, h;
-        if (Native.GetWindowRect(hwnd, out var wr)) { w = wr.Right - wr.Left; h = wr.Bottom - wr.Top; }
-        else { w = (int)Math.Round(ActualWidth * scale); h = (int)Math.Round(ActualHeight * scale); }
-
-        Native.GetCursorPos(out var pt);
         IntPtr hmon = Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST);
         var mi = new Native.MONITORINFOEX { cbSize = Marshal.SizeOf<Native.MONITORINFOEX>(), szDevice = "" };
         if (!Native.GetMonitorInfo(hmon, ref mi))
@@ -195,14 +211,66 @@ public abstract class HudWindow : Window
             mi.rcMonitor = mi.rcWork;
         }
 
-        int margin = (int)Math.Round(Cfg.Appearance.EdgeMargin * scale);
+        // Query the TARGET monitor's DPI rather than the window's current DPI: when opened
+        // offscreen at (-20000, -20000), GetDpiForWindow returns the primary monitor's DPI,
+        // which misplaces the window on mixed-DPI multi-monitor setups.
+        uint winDpi;
+        try { winDpi = Native.GetDpiForWindow(hwnd); } catch { winDpi = 96; }
+        if (winDpi == 0) winDpi = 96;
 
-        int x = centreOnCursor ? pt.X - w / 2 : pt.X;
-        x = Math.Clamp(x, mi.rcWork.Left + margin,
-            Math.Max(mi.rcWork.Left + margin, mi.rcWork.Right - w - margin));
+        uint targetDpi = winDpi;
+        try
+        {
+            if (hmon != IntPtr.Zero && Native.GetDpiForMonitor(hmon, Native.MDT_EFFECTIVE_DPI, out uint dx, out _) == 0 && dx > 0)
+                targetDpi = dx;
+        }
+        catch { /* fall back to window DPI */ }
+
+        double targetScale = targetDpi / 96.0;
+
+        int w, h;
+        if (ActualWidth > 0 && ActualHeight > 0)
+        {
+            w = (int)Math.Round(ActualWidth * targetScale);
+            h = (int)Math.Round(ActualHeight * targetScale);
+        }
+        else if (Native.GetWindowRect(hwnd, out var wr))
+        {
+            double ratio = (double)targetDpi / winDpi;
+            w = (int)Math.Round((wr.Right - wr.Left) * ratio);
+            h = (int)Math.Round((wr.Bottom - wr.Top) * ratio);
+        }
+        else
+        {
+            w = (int)Math.Round(Width * targetScale);
+            h = (int)Math.Round(Height * targetScale);
+        }
+
+        int margin = (int)Math.Round(Cfg.Appearance.EdgeMargin * targetScale);
 
         bool taskbarOnTop = mi.rcWork.Top > mi.rcMonitor.Top;
-        int y = taskbarOnTop ? mi.rcWork.Top + margin : mi.rcWork.Bottom - h - margin;
+        bool taskbarOnLeft = mi.rcWork.Left > mi.rcMonitor.Left;
+        bool taskbarOnRight = mi.rcWork.Right < mi.rcMonitor.Right;
+
+        int x, y;
+        if (taskbarOnLeft)
+        {
+            x = mi.rcWork.Left + margin;
+            y = centreOnPoint ? pt.Y - h / 2 : pt.Y;
+        }
+        else if (taskbarOnRight)
+        {
+            x = mi.rcWork.Right - w - margin;
+            y = centreOnPoint ? pt.Y - h / 2 : pt.Y;
+        }
+        else
+        {
+            x = centreOnPoint ? pt.X - w / 2 : pt.X;
+            y = taskbarOnTop ? mi.rcWork.Top + margin : mi.rcWork.Bottom - h - margin;
+        }
+
+        x = Math.Clamp(x, mi.rcWork.Left + margin,
+            Math.Max(mi.rcWork.Left + margin, mi.rcWork.Right - w - margin));
         y = Math.Clamp(y, mi.rcWork.Top + margin,
             Math.Max(mi.rcWork.Top + margin, mi.rcWork.Bottom - h - margin));
 

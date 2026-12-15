@@ -53,13 +53,6 @@ public static class NightLightService
     private const int TimestampStart = 10;
     private const int TimestampEnd = 15;
 
-    /// <summary>
-    /// False when the blob does not exist, which means night light has never been switched
-    /// on. We deliberately do not synthesise a blob from scratch - too easy to write
-    /// something Windows rejects - so the UI points the user at Settings instead.
-    /// </summary>
-    public static bool Supported => ReadBlob() is not null;
-
     public static bool? IsEnabled()
     {
         var data = ReadBlob();
@@ -71,8 +64,8 @@ public static class NightLightService
 
     public static bool SetEnabled(bool enabled)
     {
-        var (data, hive, path) = ReadBlobWithSource();
-        if (data is null || hive is null || path is null)
+        var (data, path) = ReadBlobWithPath();
+        if (data is null || path is null)
         {
             Log.Warn("night light: no CloudStore blob; enable it once in Settings first");
             return false;
@@ -103,6 +96,11 @@ public static class NightLightService
                  $"blob={data.Length}B path={Short(path)}");
 
         if (currently == enabled) return true;
+        if (!enabled && declared < OnFlag.Length)
+        {
+            Log.Warn($"night light: inner length {declared} too small to remove flag; refusing to write. blob={Hex(data)}");
+            return false;
+        }
 
         int flagAt = inner + Marker.Length;
         var updated = new List<byte>(data.Length + OnFlag.Length);
@@ -163,13 +161,6 @@ public static class NightLightService
     private static string Short(string path) =>
         path.Contains("Cache") ? "Cache" : path.Contains(@"\Cloud\") ? "Cloud" : "Current";
 
-    public static bool Toggle()
-    {
-        var state = IsEnabled();
-        if (state is null) return false;
-        return SetEnabled(!state.Value);
-    }
-
     // ------------------------------------------------------------------ helpers
 
     /// <summary>
@@ -183,23 +174,31 @@ public static class NightLightService
     /// </summary>
     private static void BumpTimestamp(byte[] blob)
     {
-        for (int i = TimestampStart; i < Math.Min(TimestampEnd, blob.Length); i++)
+        int limit = Math.Min(TimestampEnd, blob.Length);
+        int end = -1;
+        for (int i = TimestampStart; i < limit; i++)
         {
             // In a varint the top bit is the continuation flag and only the low 7 bits carry
             // value, so the increment has to happen inside those 7 bits with the flag left
             // alone. Treating the byte as a plain number walks straight past 0x7F and
             // destroys the encoding - 0xF6 is not "246 about to overflow", it is a
             // continuation byte holding the value 0x76.
-            int low = blob[i] & 0x7F;
-            if (low != 0x7F)
+            if ((blob[i] & 0x7F) != 0x7F)
             {
-                blob[i] = (byte)((blob[i] & 0x80) | (low + 1));
-                return;
+                end = i;
+                break;
             }
-            // Low bits saturated: zero them, keep the continuation flag, carry onwards.
-            blob[i] = (byte)(blob[i] & 0x80);
+            // Do not carry past the varint terminator byte into adjacent Bond fields.
+            if ((blob[i] & 0x80) == 0) break;
         }
-        Log.Warn("night light: could not advance the timestamp varint");
+        if (end < 0)
+        {
+            Log.Warn("night light: could not advance the timestamp varint");
+            return;
+        }
+        for (int i = TimestampStart; i < end; i++)
+            blob[i] = 0x80; // zero payload bits, keep continuation flag
+        blob[end] = (byte)((blob[end] & 0x80) | ((blob[end] & 0x7F) + 1));
     }
 
     private static bool HasOnFlag(byte[] data, int markerIndex)
@@ -227,9 +226,9 @@ public static class NightLightService
         return -1;
     }
 
-    private static byte[]? ReadBlob() => ReadBlobWithSource().Data;
+    private static byte[]? ReadBlob() => ReadBlobWithPath().Data;
 
-    private static (byte[]? Data, RegistryKey? Hive, string? Path) ReadBlobWithSource()
+    private static (byte[]? Data, string? Path) ReadBlobWithPath()
     {
         foreach (var path in new[] { CurrentPath, CloudPath, CachePath })
         {
@@ -237,10 +236,10 @@ public static class NightLightService
             {
                 using var key = Registry.CurrentUser.OpenSubKey(path);
                 if (key?.GetValue(ValueName) is byte[] data && data.Length > 20)
-                    return (data, Registry.CurrentUser, path);
+                    return (data, path);
             }
             catch (Exception ex) { Log.Warn($"night light read ({path}): {ex.Message}"); }
         }
-        return (null, null, null);
+        return (null, null);
     }
 }

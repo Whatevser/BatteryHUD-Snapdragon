@@ -81,6 +81,7 @@ public sealed class SvSquare : FrameworkElement
             Committed?.Invoke();
             e.Handled = true;
         };
+        LostMouseCapture += (_, _) => _drag = false;
     }
 
     private void Apply(Point p)
@@ -146,6 +147,7 @@ public sealed class HueBar : FrameworkElement
             Committed?.Invoke();
             e.Handled = true;
         };
+        LostMouseCapture += (_, _) => _drag = false;
     }
 
     private void Apply(Point p)

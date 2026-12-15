@@ -91,11 +91,12 @@ public sealed class TrayMenuWindow : HudWindow
 
     public void ShowMenu()
     {
+        CaptureAnchorPoint();
         Left = -20000;
         Top = -20000;
         Show();
         Activate();
-        Dispatcher.BeginInvoke(new Action(() => PositionNearCursor(centreOnCursor: false)), DispatcherPriority.Loaded);
+        Dispatcher.BeginInvoke(new Action(() => RepositionAtLastAnchor(centreOnPoint: false)), DispatcherPriority.Loaded);
     }
 
     public void Dismiss()

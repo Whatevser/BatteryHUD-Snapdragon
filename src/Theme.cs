@@ -11,24 +11,19 @@ namespace BatteryHud;
 /// </summary>
 public sealed class ThemeInfo
 {
-    public bool AppsDark { get; init; } = true;
     public bool SystemDark { get; init; } = true;   // the tray/taskbar theme
     public Color SystemAccent { get; init; } = Color.FromRgb(0x4C, 0xC2, 0xFF);
 
     public static ThemeInfo Read()
     {
-        bool appsDark = true, sysDark = true;
+        bool sysDark = true;
         Color accent = Color.FromRgb(0x4C, 0xC2, 0xFF);
 
         try
         {
             using var personalize = Registry.CurrentUser.OpenSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-            if (personalize is not null)
-            {
-                if (personalize.GetValue("AppsUseLightTheme") is int a) appsDark = a == 0;
-                if (personalize.GetValue("SystemUsesLightTheme") is int s) sysDark = s == 0;
-            }
+            if (personalize?.GetValue("SystemUsesLightTheme") is int s) sysDark = s == 0;
         }
         catch (Exception ex) { Log.Warn($"theme read: {ex.Message}"); }
 
@@ -47,20 +42,13 @@ public sealed class ThemeInfo
         }
         catch (Exception ex) { Log.Warn($"accent read: {ex.Message}"); }
 
-        return new ThemeInfo { AppsDark = appsDark, SystemDark = sysDark, SystemAccent = accent };
+        return new ThemeInfo { SystemDark = sysDark, SystemAccent = accent };
     }
 }
 
 /// <summary>The concrete brushes/colours a rebuild of the UI should use.</summary>
 public sealed class Palette
 {
-    /// <summary>
-    /// Always true. The app is dark-only: a light palette meant maintaining a second set of
-    /// colours that never looked right against an acrylic backdrop tinted for dark. The
-    /// field stays because the DWM dark-mode hint and the tray icon still need to say so.
-    /// </summary>
-    public bool Dark => true;
-
     /// <summary>
     /// Whether the TASKBAR is dark, which is a different registry value from the app theme
     /// and the one the tray icon has to follow - the app being dark-only says nothing about
@@ -153,15 +141,16 @@ public sealed class Palette
     }
 }
 
-/// <summary>Fires when the Windows accent colour changes.</summary>
-/// <summary>Fires when the user changes dark/light mode or the accent colour.</summary>
+/// <summary>Fires when the taskbar dark/light theme or Windows accent colour changes.</summary>
 public sealed class ThemeWatcher : IDisposable
 {
+    private readonly object _gate = new();
     private readonly System.Timers.Timer _poll = new(2000);
     private ThemeInfo _last = ThemeInfo.Read();
+    private bool _disposed;
 
     public event Action<ThemeInfo>? Changed;
-    public ThemeInfo Current => _last;
+    public ThemeInfo Current { get { lock (_gate) return _last; } }
 
     public ThemeWatcher()
     {
@@ -177,16 +166,27 @@ public sealed class ThemeWatcher : IDisposable
 
     private void Check()
     {
+        lock (_gate) { if (_disposed) return; }
         var now = ThemeInfo.Read();
-        // The app theme is no longer tracked - the app is dark-only - but the taskbar theme
-        // still is, because the tray icon has to stay legible against it.
-        if (now.SystemAccent == _last.SystemAccent && now.SystemDark == _last.SystemDark) return;
-        _last = now;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            // The app theme is no longer tracked - the app is dark-only - but the taskbar theme
+            // still is, because the tray icon has to stay legible against it.
+            if (now.SystemAccent == _last.SystemAccent && now.SystemDark == _last.SystemDark) return;
+            _last = now;
+        }
         Changed?.Invoke(now);
     }
 
     public void Dispose()
     {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _poll.Stop();
+        }
         SystemEvents.UserPreferenceChanged -= OnPref;
         _poll.Dispose();
     }

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Runtime.Versioning;
@@ -24,7 +23,6 @@ public static class Program
         if (!created)
         {
             // --replace intentionally takes over an existing instance when updating.
-            // The remaining battery and display features require no elevation.
             bool takeOver = args.Contains("--replace");
             if (!(takeOver && TakeOver(mutex)))
             {
@@ -44,6 +42,10 @@ public static class Program
         var app = new HudApp(args);
         try { return app.Run(); }
         catch (Exception ex) { Log.Warn($"fatal: {ex}"); throw; }
+        finally
+        {
+            try { mutex.ReleaseMutex(); } catch { /* not owned or already released */ }
+        }
     }
 
     /// <summary>Asks the running instance to exit, then waits to own the mutex.</summary>
@@ -92,6 +94,7 @@ public sealed class HudApp : Application
     private readonly string[] _args;
     private EventWaitHandle? _exitEvent;
     private RegisteredWaitHandle? _exitWait;
+    private bool _exiting;
 
     public HudApp(string[] args)
     {
@@ -130,8 +133,8 @@ public sealed class HudApp : Application
         catch (Exception ex) { Log.Warn($"power watcher: {ex.Message}"); }
 
         _configWatcher = new ConfigWatcher();
-        _configWatcher.Changed += () => Dispatcher.Invoke(ReloadConfigFromDisk);
-        _themeWatcher.Changed += _ => Dispatcher.Invoke(RebuildVisuals);
+        _configWatcher.Changed += () => Dispatcher.BeginInvoke(new Action(ReloadConfigFromDisk));
+        _themeWatcher.Changed += _ => Dispatcher.BeginInvoke(new Action(RebuildVisuals));
 
         _timer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -146,13 +149,9 @@ public sealed class HudApp : Application
         {
             try { BrightnessService.GetInternal(); } catch { /* warm-up only */ }
             try { _ = PowerModeService.ApiAvailable; } catch { /* warm-up only */ }
-            // Legacy builds used an elevated logon task for charge control. Migrate it
-            // to normal per-user autostart when this process still has sufficient rights.
-            try { ShellIntegration.MigrateLegacyAutostart(); }
-            catch (Exception ex) { Log.Warn($"autostart migration: {ex.Message}"); }
         });
 
-        // Lets a newer elevated launch ask this instance to step aside (see Program.TakeOver).
+        // Lets a newer --replace launch ask this instance to step aside (see Program.TakeOver).
         try
         {
             _exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ExitEventName);
@@ -174,6 +173,7 @@ public sealed class HudApp : Application
 
     private void Tick()
     {
+        if (_exiting) return;
         BatterySample sample;
         try { sample = _battery.Poll(); }
         catch (Exception ex) { Log.Warn($"poll: {ex.Message}"); return; }
@@ -184,8 +184,7 @@ public sealed class HudApp : Application
 
     private void UpdateTrayIcon(BatterySample s)
     {
-        double shown = s.Percent;
-        string sig = $"{(int)Math.Round(shown)}|{s.Charging}|{s.AcOnline}|{_pal.TaskbarDark}|" +
+        string sig = $"{(int)Math.Round(s.Percent)}|{s.Charging}|{s.AcOnline}|{_pal.TaskbarDark}|" +
                      $"{_cfg.Tray.IconStyle}|{_cfg.Tray.ChargingGlyph}|" +
                      $"{_cfg.Tray.ShowChargingGlyph}|{_cfg.Tray.ColorByState}|{_cfg.Tray.OutlineScale}|" +
                      $"{_cfg.Tray.LowThreshold}|{_cfg.Tray.CriticalThreshold}";
@@ -194,7 +193,7 @@ public sealed class HudApp : Application
             _iconSignature = sig;
             try
             {
-                var icon = TrayIconRenderer.Render(_cfg, _pal, s, shown);
+                var icon = TrayIconRenderer.Render(_cfg, _pal, s);
                 _tray.Icon = icon;
                 _currentIcon?.Dispose();
                 _currentIcon = icon;
@@ -289,7 +288,6 @@ public sealed class HudApp : Application
         _flyout = new FlyoutWindow(_cfg, _pal, _battery, new FlyoutActions
         {
             ResetSession = () => { _battery.ResetSession(); _flyout?.Tick(); },
-            SaveConfig = SaveConfigOnly,
         });
     }
 
@@ -349,23 +347,14 @@ public sealed class HudApp : Application
     /// <summary>Persist the live config and push it through the whole app right away.</summary>
     private void SaveAndApply()
     {
-        SaveConfigOnly();
-        ApplyConfig();
-    }
-
-    /// <summary>
-    /// Write config.json without rebuilding anything. Used by the flyout, which changes
-    /// only non-visual values (the power-mode choices) and must not tear itself down
-    /// from inside its own click handler.
-    /// </summary>
-    private void SaveConfigOnly()
-    {
         _configWatcher.Suppress();
         ConfigStore.Save(_cfg);
+        ApplyConfig();
     }
 
     private void ReloadConfigFromDisk()
     {
+        if (_exiting) return;
         var loaded = ConfigStore.TryLoad();
         if (loaded is null)
         {
@@ -395,17 +384,13 @@ public sealed class HudApp : Application
         RebuildVisuals();
     }
 
-    private string AppearanceSignature()
-    {
-        var a = _cfg.Appearance;
-        // Deliberately narrow. Colours are excluded on purpose: rebuilding the Settings
-        // window mid-drag would tear down the colour picker the user is dragging.
-        _ = a;
-        return $"{_pal.Accent}|{_pal.TaskbarDark}";
-    }
+    // Deliberately narrow: rebuilding the Settings window mid-drag would tear down the
+    // colour picker the user is dragging.
+    private string AppearanceSignature() => $"{_pal.Accent}|{_pal.TaskbarDark}";
 
     private void RebuildVisuals()
     {
+        if (_exiting) return;
         _pal = Palette.Build(_cfg, _themeWatcher.Current);
 
         bool flyoutWasVisible = _flyout is { IsVisible: true };
@@ -447,6 +432,8 @@ public sealed class HudApp : Application
 
     private void ExitApp()
     {
+        if (_exiting) return;
+        _exiting = true;
         try
         {
             _timer.Stop();

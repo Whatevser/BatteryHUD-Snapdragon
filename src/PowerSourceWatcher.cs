@@ -5,13 +5,7 @@ namespace BatteryHud;
 
 /// <summary>
 /// Raises an event the instant Windows switches between mains and battery, instead of
-/// waiting for the next poll.
-///
-/// This matters because Windows gives no way to set the power mode for the source you are
-/// *not* on - PowerSetActiveOverlayScheme always targets the current one. So a mode chosen
-/// for the other source has to be pushed at the moment of the transition, and the gap
-/// between the plug moving and the mode being applied is exactly this notification's
-/// latency. Polling made that gap up to a full second; this makes it imperceptible.
+/// waiting for the next poll, so the tray icon and flyout update immediately.
 /// </summary>
 public sealed class PowerSourceWatcher : IDisposable
 {

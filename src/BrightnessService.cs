@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Management;
 using System.Runtime.Versioning;
@@ -8,22 +7,20 @@ namespace BatteryHud;
 
 /// <summary>
 /// Internal panel brightness goes through the WmiMonitorBrightnessMethods WMI class
-/// (the same path the Windows brightness slider uses). External monitors, when enabled
-/// in config, are driven over DDC/CI.
+/// (the same path the Windows brightness slider uses).
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static class BrightnessService
 {
     private const string Scope = @"root\WMI";
 
-    public static bool InternalSupported { get; private set; } = true;
-
     public static int GetInternal()
     {
         try
         {
             using var searcher = new ManagementObjectSearcher(Scope, "SELECT * FROM WmiMonitorBrightness");
-            foreach (ManagementObject mo in searcher.Get())
+            using var results = searcher.Get();
+            foreach (ManagementObject mo in results)
             {
                 using (mo)
                 {
@@ -34,7 +31,6 @@ public static class BrightnessService
         }
         catch (Exception ex)
         {
-            InternalSupported = false;
             Log.Warn($"WmiMonitorBrightness: {ex.Message}");
         }
         return -1;
@@ -46,7 +42,8 @@ public static class BrightnessService
         try
         {
             using var searcher = new ManagementObjectSearcher(Scope, "SELECT * FROM WmiMonitorBrightness");
-            foreach (ManagementObject mo in searcher.Get())
+            using var results = searcher.Get();
+            foreach (ManagementObject mo in results)
             {
                 using (mo)
                 {
@@ -65,7 +62,8 @@ public static class BrightnessService
         try
         {
             using var searcher = new ManagementObjectSearcher(Scope, "SELECT * FROM WmiMonitorBrightnessMethods");
-            foreach (ManagementObject mo in searcher.Get())
+            using var results = searcher.Get();
+            foreach (ManagementObject mo in results)
             {
                 using (mo)
                 {
@@ -76,7 +74,6 @@ public static class BrightnessService
         }
         catch (Exception ex)
         {
-            InternalSupported = false;
             Log.Warn($"WmiSetBrightness: {ex.Message}");
         }
         return false;
@@ -136,56 +133,6 @@ public static class BrightnessService
                 _watcher = null;
             }
             catch (Exception ex) { Log.Warn($"brightness watcher dispose: {ex.Message}"); }
-        }
-    }
-
-    // -------------------------------------------------------------------- DDC/CI
-
-    public sealed record ExternalMonitor(IntPtr Handle, string Description, uint Min, uint Current, uint Max);
-
-    public static List<ExternalMonitor> EnumerateExternal()
-    {
-        var list = new List<ExternalMonitor>();
-        try
-        {
-            Native.GetCursorPos(out var pt);
-            // Enumerate every monitor by walking the virtual desktop through display devices.
-            foreach (var target in DisplayService.Enumerate())
-            {
-                var probe = new Native.POINT { X = (int)(target.Width / 2), Y = (int)(target.Height / 2) };
-                IntPtr hmon = Native.MonitorFromPoint(probe, Native.MONITOR_DEFAULTTONEAREST);
-                if (hmon == IntPtr.Zero) continue;
-                if (!Native.GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, out uint count) || count == 0) continue;
-
-                var arr = new Native.PHYSICAL_MONITOR[count];
-                if (!Native.GetPhysicalMonitorsFromHMONITOR(hmon, count, arr)) continue;
-
-                foreach (var pm in arr)
-                {
-                    if (Native.GetMonitorBrightness(pm.hPhysicalMonitor, out uint min, out uint cur, out uint max))
-                        list.Add(new ExternalMonitor(pm.hPhysicalMonitor, pm.szPhysicalMonitorDescription, min, cur, max));
-                    else
-                        Native.DestroyPhysicalMonitors(1, new[] { pm });
-                }
-            }
-            _ = pt;
-        }
-        catch (Exception ex) { Log.Warn($"ddc enumerate: {ex.Message}"); }
-        return list;
-    }
-
-    public static bool SetExternal(IntPtr handle, uint value)
-    {
-        try { return Native.SetMonitorBrightness(handle, value); }
-        catch (Exception ex) { Log.Warn($"ddc set: {ex.Message}"); return false; }
-    }
-
-    public static void ReleaseExternal(IEnumerable<ExternalMonitor> monitors)
-    {
-        foreach (var m in monitors)
-        {
-            try { Native.DestroyPhysicalMonitors(1, new[] { new Native.PHYSICAL_MONITOR { hPhysicalMonitor = m.Handle, szPhysicalMonitorDescription = "" } }); }
-            catch { /* ignore */ }
         }
     }
 }

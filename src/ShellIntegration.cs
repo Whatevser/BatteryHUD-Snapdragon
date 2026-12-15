@@ -76,15 +76,7 @@ public static class ShellIntegration
 
     // --------------------------------------------------------------- autostart
 
-    // The former charge-limit implementation installed a highest-privileges logon task.
-    // Retain deletion/migration of that old task, but never create elevated tasks again.
-    private const string TaskName = "BatteryHud";
-    private static bool? _taskExists;
-
-    public static bool RunAtLoginEnabled() => RunKeyEnabled() || LegacyElevatedTaskPresent();
-    public static bool LegacyElevatedTaskPresent() => TaskExists();
-
-    private static bool RunKeyEnabled()
+    public static bool RunAtLoginEnabled()
     {
         try
         {
@@ -94,133 +86,25 @@ public static class ShellIntegration
         catch { return false; }
     }
 
-    private static bool TaskExists()
-    {
-        if (_taskExists.HasValue) return _taskExists.Value;
-        _taskExists = RunSchtasks($"/Query /TN \"{TaskName}\"", out _) == 0;
-        return _taskExists.Value;
-    }
-
-    private static bool IsElevated()
-    {
-        try
-        {
-            using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
-            return new System.Security.Principal.WindowsPrincipal(id)
-                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
-        }
-        catch { return false; }
-    }
-
-    private static bool DeleteLegacyTask()
-    {
-        if (!TaskExists()) return true;
-        int rc = RunSchtasks($"/Delete /TN \"{TaskName}\" /F", out string output);
-        if (rc == 0)
-        {
-            _taskExists = false;
-            return true;
-        }
-        Log.Warn($"autostart: cannot delete old elevated task ({rc}): {output.Trim()}");
-        return false;
-    }
-
-    /// <summary>
-    /// If an older elevated startup task launched us, migrate it to HKCU Run immediately.
-    /// If running unelevated, preserve the old entry and explain one-time cleanup in Settings.
-    /// </summary>
-    public static void MigrateLegacyAutostart()
-    {
-        if (!TaskExists()) return;
-        if (!IsElevated())
-        {
-            Log.Warn("autostart: legacy elevated task remains; one elevated launch is needed to migrate it");
-            return;
-        }
-
-        string exe = Environment.ProcessPath ?? "";
-        if (string.IsNullOrWhiteSpace(exe)) return;
-        bool hadRunKey = RunKeyEnabled();
-        try
-        {
-            SetRunKey($"\"{exe}\"");
-            if (!DeleteLegacyTask())
-            {
-                if (!hadRunKey) SetRunKey(null);
-                return;
-            }
-            Log.Info("autostart: migrated legacy elevated task to standard HKCU Run");
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"autostart migration: {ex.Message}");
-        }
-    }
-
     public static void SetRunAtLogin(bool enabled)
     {
         try
         {
-            string exe = Environment.ProcessPath ?? "";
+            using var k = Registry.CurrentUser.CreateSubKey(RunKey, writable: true);
+            if (k is null) return;
             if (enabled)
             {
+                string exe = Environment.ProcessPath ?? "";
                 if (string.IsNullOrWhiteSpace(exe)) return;
-                if (TaskExists())
-                {
-                    MigrateLegacyAutostart();
-                    if (TaskExists())
-                    {
-                        Log.Warn("autostart: old elevated task remains; avoiding a duplicate Run entry");
-                        return;
-                    }
-                }
-                SetRunKey($"\"{exe}\"");
-                Log.Info("autostart: enabled for this user without administrator rights");
+                k.SetValue(RunValue, $"\"{exe}\"");
+                Log.Info("autostart: enabled");
             }
             else
             {
-                if (TaskExists() && !DeleteLegacyTask())
-                    Log.Warn("autostart: legacy task needs one-time administrator cleanup");
-                SetRunKey(null);
-                Log.Info("autostart: HKCU Run disabled");
+                k.DeleteValue(RunValue, throwOnMissingValue: false);
+                Log.Info("autostart: disabled");
             }
         }
         catch (Exception ex) { Log.Warn($"run at login: {ex.Message}"); }
-    }
-
-    private static void SetRunKey(string? command)
-    {
-        using var k = Registry.CurrentUser.CreateSubKey(RunKey, writable: true);
-        if (k is null) return;
-        if (command is null) k.DeleteValue(RunValue, throwOnMissingValue: false);
-        else k.SetValue(RunValue, command);
-    }
-
-    private static int RunSchtasks(string arguments, out string output)
-    {
-        output = "";
-        try
-        {
-            using var p = Process.Start(new ProcessStartInfo("schtasks.exe", arguments)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            });
-            if (p is null) return -1;
-            output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-            if (!p.WaitForExit(10000))
-            {
-                try { p.Kill(); } catch { }
-                return -1;
-            }
-            return p.ExitCode;
-        }
-        catch (Exception ex)
-        {
-            output = ex.Message;
-            return -1;
-        }
     }
 }

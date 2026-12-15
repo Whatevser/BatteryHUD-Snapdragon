@@ -26,7 +26,7 @@ public static class TrayIconRenderer
     /// </summary>
     private static readonly int[] Frames = { 16, 20, 24, 32, 40, 48 };
 
-    private static D.Color Pick(AppConfig cfg, Palette pal, BatterySample s, double percent)
+    private static D.Color Pick(AppConfig cfg, Palette pal, BatterySample s)
     {
         if (!cfg.Tray.ColorByState)
         {
@@ -39,20 +39,16 @@ public static class TrayIconRenderer
         }
 
         System.Windows.Media.Color m;
-        if (percent <= cfg.Tray.CriticalThreshold && !s.AcOnline) m = pal.Critical;
-        else if (percent <= cfg.Tray.LowThreshold && !s.AcOnline) m = pal.Low;
+        if (s.Percent <= cfg.Tray.CriticalThreshold && !s.AcOnline) m = pal.Critical;
+        else if (s.Percent <= cfg.Tray.LowThreshold && !s.AcOnline) m = pal.Low;
         else if (s.Charging || s.AcOnline) m = pal.Charging;
         else m = pal.TaskbarDark ? System.Windows.Media.Colors.White : System.Windows.Media.Color.FromRgb(0x18, 0x18, 0x18);
         return D.Color.FromArgb(m.A, m.R, m.G, m.B);
     }
 
-    /// <param name="percent">
-    /// What to draw, which is not necessarily s.Percent: with a charge cap configured the
-    /// icon fills to full at the cap rather than at a 100% the pack never reaches.
-    /// </param>
-    public static Icon Render(AppConfig cfg, Palette pal, BatterySample s, double percent)
+    public static Icon Render(AppConfig cfg, Palette pal, BatterySample s)
     {
-        var fg = Pick(cfg, pal, s, percent);
+        var fg = Pick(cfg, pal, s);
         bool vertical = cfg.Tray.IconStyle.Equals("batteryvertical", StringComparison.OrdinalIgnoreCase);
 
         var bitmaps = new List<Bitmap>();
@@ -68,7 +64,7 @@ public static class TrayIconRenderer
                     g.Clear(D.Color.Transparent);
                     // Drawn fresh at each size rather than scaled, so stroke widths and the
                     // plug glyph stay legible at 16 px instead of turning to mush.
-                    DrawBattery(g, size, fg, cfg, s, percent, vertical);
+                    DrawBattery(g, size, fg, cfg, s, vertical);
                 }
                 bitmaps.Add(bmp);
             }
@@ -82,7 +78,7 @@ public static class TrayIconRenderer
         {
             Log.Warn($"icon render: {ex.Message}");
             // Fall back to a single frame so the tray is never left without an icon.
-            return RenderSingle(cfg, pal, s, percent, 32);
+            return RenderSingle(cfg, pal, s, 32);
         }
         finally
         {
@@ -90,9 +86,9 @@ public static class TrayIconRenderer
         }
     }
 
-    private static Icon RenderSingle(AppConfig cfg, Palette pal, BatterySample s, double percent, int size)
+    private static Icon RenderSingle(AppConfig cfg, Palette pal, BatterySample s, int size)
     {
-        var fg = Pick(cfg, pal, s, percent);
+        var fg = Pick(cfg, pal, s);
         var bmp = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp))
         {
@@ -100,7 +96,7 @@ public static class TrayIconRenderer
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.Clear(D.Color.Transparent);
             bool vertical = cfg.Tray.IconStyle.Equals("batteryvertical", StringComparison.OrdinalIgnoreCase);
-            DrawBattery(g, size, fg, cfg, s, percent, vertical);
+            DrawBattery(g, size, fg, cfg, s, vertical);
         }
 
         IntPtr h = bmp.GetHicon();
@@ -167,12 +163,12 @@ public static class TrayIconRenderer
     // ------------------------------------------------------------------ battery
 
     private static void DrawBattery(Graphics g, int size, D.Color fg, AppConfig cfg, BatterySample s,
-        double percent, bool vertical)
+        bool vertical)
     {
         float stroke = Math.Max(1.0f, size * 0.072f * (float)Math.Clamp(cfg.Tray.OutlineScale, 0.5, 2.0));
         float capThickness = Math.Max(1.2f, size * 0.085f);
         float inset = stroke * 0.5f + size * 0.03f;
-        float fraction = (float)Math.Clamp(percent, 0, 100) / 100f;
+        float fraction = (float)Math.Clamp(s.Percent, 0, 100) / 100f;
 
         RectangleF body, cap;
         if (!vertical)

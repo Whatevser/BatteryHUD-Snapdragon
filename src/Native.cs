@@ -15,17 +15,8 @@ internal static class Native
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWA_BORDER_COLOR = 34;
-    public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
-
-    // DWM_SYSTEMBACKDROP_TYPE
-    public const int DWMSBT_AUTO = 0;
-    public const int DWMSBT_NONE = 1;
-    public const int DWMSBT_MAINWINDOW = 2;      // Mica
-    public const int DWMSBT_TRANSIENTWINDOW = 3; // Acrylic
-    public const int DWMSBT_TABBEDWINDOW = 4;    // Mica Alt
 
     // DWM_WINDOW_CORNER_PREFERENCE
-    public const int DWMWCP_DEFAULT = 0;
     public const int DWMWCP_DONOTROUND = 1;
     public const int DWMWCP_ROUND = 2;
     public const int DWMWCP_ROUNDSMALL = 3;
@@ -38,22 +29,12 @@ internal static class Native
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref uint value, int size);
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct MARGINS { public int cxLeftWidth, cxRightWidth, cyTopHeight, cyBottomHeight; }
-
-    [DllImport("dwmapi.dll")]
-    public static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
-
     // ---------------------------------------------- legacy acrylic / blur behind
 
     public const int WCA_ACCENT_POLICY = 19;
 
-    public const int ACCENT_DISABLED = 0;
-    public const int ACCENT_ENABLE_GRADIENT = 1;
     public const int ACCENT_ENABLE_TRANSPARENTGRADIENT = 2;
-    public const int ACCENT_ENABLE_BLURBEHIND = 3;
     public const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
-    public const int ACCENT_ENABLE_HOSTBACKDROP = 5;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct ACCENT_POLICY
@@ -79,12 +60,10 @@ internal static class Native
 
     public const int SWP_NOSIZE = 0x0001;
     public const int SWP_NOZORDER = 0x0004;
-    public const int SWP_NOACTIVATE = 0x0010;
     public const int SWP_SHOWWINDOW = 0x0040;
 
     public const int GWL_EXSTYLE = -20;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
-    public const int WS_EX_NOACTIVATE = 0x08000000;
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
@@ -99,10 +78,12 @@ internal static class Native
     public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
     [DllImport("user32.dll")]
-    public static extern uint GetDpiForSystem();
-
-    [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    public const int MDT_EFFECTIVE_DPI = 0;
+
+    [DllImport("shcore.dll")]
+    public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);
@@ -130,22 +111,6 @@ internal static class Native
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFOEX lpmi);
-
-    [DllImport("shell32.dll")]
-    public static extern int SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct APPBARDATA
-    {
-        public int cbSize;
-        public IntPtr hWnd;
-        public uint uCallbackMessage;
-        public uint uEdge;
-        public RECT rc;
-        public IntPtr lParam;
-    }
-
-    public const uint ABM_GETTASKBARPOS = 0x00000005;
 
     [DllImport("user32.dll")]
     public static extern bool DestroyIcon(IntPtr hIcon);
@@ -192,14 +157,6 @@ internal static class Native
 
     // ------------------------------------------------------------------ powrprof
 
-    public const uint ACCESS_SCHEME = 16;
-    public const uint ACCESS_SUBGROUP = 17;
-    public const uint ACCESS_INDIVIDUAL_SETTING = 18;
-
-    [DllImport("powrprof.dll")]
-    public static extern uint PowerEnumerate(IntPtr RootPowerKey, IntPtr SchemeGuid, IntPtr SubGroupOfPowerSettingsGuid,
-        uint AccessFlags, uint Index, IntPtr Buffer, ref uint BufferSize);
-
     [DllImport("powrprof.dll")]
     public static extern uint PowerReadFriendlyName(IntPtr RootPowerKey, ref Guid SchemeGuid, IntPtr SubGroupOfPowerSettingsGuid,
         IntPtr PowerSettingGuid, IntPtr Buffer, ref uint BufferSize);
@@ -207,29 +164,6 @@ internal static class Native
     [DllImport("powrprof.dll")]
     public static extern uint PowerGetActiveScheme(IntPtr UserRootPowerKey, out IntPtr ActivePolicyGuid);
 
-    [DllImport("powrprof.dll")]
-    public static extern uint PowerSetActiveScheme(IntPtr UserRootPowerKey, ref Guid SchemeGuid);
-
-    [DllImport("powrprof.dll")]
-    public static extern uint PowerReadACValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid,
-        ref Guid PowerSettingGuid, ref uint AcValueIndex);
-
-    [DllImport("powrprof.dll")]
-    public static extern uint PowerReadDCValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid,
-        ref Guid PowerSettingGuid, ref uint DcValueIndex);
-
-    [DllImport("powrprof.dll")]
-    public static extern uint PowerWriteACValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid,
-        ref Guid PowerSettingGuid, uint AcValueIndex);
-
-    [DllImport("powrprof.dll")]
-    public static extern uint PowerWriteDCValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid,
-        ref Guid PowerSettingGuid, uint DcValueIndex);
-
-    [DllImport("powrprof.dll")]
-    public static extern uint PowerWriteSettingAttributes(ref Guid SubGroupGuid, ref Guid PowerSettingGuid, uint Attributes);
-
-    // Undocumented but stable since 1709 - the "Power mode" slider / dropdown.
     // Undocumented but stable since 1709 - the "Power mode" slider / dropdown.
     [DllImport("powrprof.dll", EntryPoint = "PowerGetActualOverlayScheme")]
     public static extern uint PowerGetActualOverlayScheme(out Guid ActualOverlayGuid);
@@ -297,16 +231,11 @@ internal static class Native
     public const uint DM_BITSPERPEL = 0x00040000;
 
     public const int ENUM_CURRENT_SETTINGS = -1;
-    public const int ENUM_REGISTRY_SETTINGS = -2;
 
     public const uint CDS_UPDATEREGISTRY = 0x00000001;
     public const uint CDS_TEST = 0x00000002;
-    public const uint CDS_GLOBAL = 0x00000008;
-    public const uint CDS_NORESET = 0x10000000;
 
     public const int DISP_CHANGE_SUCCESSFUL = 0;
-    public const int DISP_CHANGE_RESTART = 1;
-    public const int DISP_CHANGE_BADMODE = -2;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool EnumDisplaySettingsEx(string? lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode, uint dwFlags);
@@ -340,13 +269,7 @@ internal static class Native
     public const uint IOCTL_BATTERY_QUERY_STATUS = 0x29404C;
 
     public const uint BATTERY_POWER_ON_LINE = 0x00000001;
-    public const uint BATTERY_DISCHARGING = 0x00000002;
     public const uint BATTERY_CHARGING = 0x00000004;
-    public const uint BATTERY_CRITICAL = 0x00000008;
-
-    public const uint BATTERY_CAPACITY_RELATIVE = 0x40000000;
-    public const uint BATTERY_IS_SHORT_TERM = 0x20000000;
-    public const uint BATTERY_SYSTEM_BATTERY = 0x80000000;
 
     public const int BATTERY_UNKNOWN_CAPACITY = unchecked((int)0xFFFFFFFF);
     public const int BATTERY_UNKNOWN_VOLTAGE = unchecked((int)0xFFFFFFFF);
@@ -355,14 +278,8 @@ internal static class Native
     public enum BATTERY_QUERY_INFORMATION_LEVEL : uint
     {
         BatteryInformation = 0,
-        BatteryGranularityInformation = 1,
-        BatteryTemperature = 2,
-        BatteryEstimatedTime = 3,
         BatteryDeviceName = 4,
-        BatteryManufactureDate = 5,
         BatteryManufactureName = 6,
-        BatteryUniqueID = 7,
-        BatterySerialNumber = 8,
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -410,7 +327,6 @@ internal static class Native
     }
 
     public const uint GENERIC_READ = 0x80000000;
-    public const uint GENERIC_WRITE = 0x40000000;
     public const uint FILE_SHARE_READ = 1;
     public const uint FILE_SHARE_WRITE = 2;
     public const uint OPEN_EXISTING = 3;
@@ -456,36 +372,4 @@ internal static class Native
 
     [DllImport("setupapi.dll", SetLastError = true)]
     public static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
-
-    // --------------------------------------------------------------- monitor DDC
-
-    [DllImport("dxva2.dll", SetLastError = true)]
-    public static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, out uint pdwNumberOfPhysicalMonitors);
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct PHYSICAL_MONITOR
-    {
-        public IntPtr hPhysicalMonitor;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string szPhysicalMonitorDescription;
-    }
-
-    [DllImport("dxva2.dll", SetLastError = true)]
-    public static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, uint dwPhysicalMonitorArraySize,
-        [Out] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
-
-    [DllImport("dxva2.dll", SetLastError = true)]
-    public static extern bool DestroyPhysicalMonitors(uint dwPhysicalMonitorArraySize,
-        [In] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
-
-    [DllImport("dxva2.dll", SetLastError = true)]
-    public static extern bool GetMonitorBrightness(IntPtr hMonitor, out uint pdwMinimumBrightness,
-        out uint pdwCurrentBrightness, out uint pdwMaximumBrightness);
-
-    [DllImport("dxva2.dll", SetLastError = true)]
-    public static extern bool SetMonitorBrightness(IntPtr hMonitor, uint dwNewBrightness);
-
-    // ------------------------------------------------------------------- shell
-
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    public static extern int SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
 }

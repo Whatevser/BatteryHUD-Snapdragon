@@ -228,12 +228,14 @@ public sealed class SettingsWindow : HudWindow
         ToggleRow("Show watts instead of milliwatts", null, g.UseWatts, v => { g.UseWatts = v; Apply(); });
         ToggleRow("Close flyout when it loses focus", null, g.CloseOnFocusLost, v => { g.CloseOnFocusLost = v; Apply(); });
 
-        ToggleRow("Start with Windows",
-            ShellIntegration.LegacyElevatedTaskPresent()
-                ? "An old elevated startup task remains. It is migrated automatically if BatteryHud "
-                  + "runs as administrator once; otherwise remove the BatteryHud task in Task Scheduler."
-                : "Starts with Windows for this user, without administrator rights.",
-            _runAtLoginEnabled(), _ => _toggleRunAtLogin());
+        ToggleSwitch? runAtLoginToggle = null;
+        runAtLoginToggle = ToggleRowWithSwitch("Start with Windows",
+            "Starts with Windows for this user.",
+            _runAtLoginEnabled(), _ =>
+            {
+                _toggleRunAtLogin();
+                if (runAtLoginToggle is not null) runAtLoginToggle.IsOn = _runAtLoginEnabled();
+            });
 
         ToggleRow("Log samples to CSV", "For comparing chargers in a spreadsheet afterwards",
             Cfg.Logging.CsvEnabled, v => { Cfg.Logging.CsvEnabled = v; Apply(); });
@@ -241,7 +243,7 @@ public sealed class SettingsWindow : HudWindow
             v => { Cfg.Logging.CsvOnlyWhileCharging = v; Apply(); });
 
         var note = Ui.Text("Everything here lives in config.json — it has a few extra knobs (individual colours, "
-                           + "legacy blur tint, refresh-rate whitelist) and edits to the file apply immediately too.",
+                           + "refresh-rate whitelist) and edits to the file apply immediately too.",
             Pal.SubtleBrush, _fs - 2, _font);
         note.TextWrapping = TextWrapping.Wrap;
         note.Opacity = 0.75;
@@ -285,10 +287,10 @@ public sealed class SettingsWindow : HudWindow
         => new() { LastChildFill = true, Margin = new Thickness(0, 8, 0, 0) };
 
     private void ToggleRow(string label, string? hint, bool value, Action<bool> set)
-        => ToggleRowReturning(label, hint, value, set);
+        => ToggleRowWithSwitch(label, hint, value, set);
 
-    /// <summary>ToggleRow, but hands the row back so the caller can dim it.</summary>
-    private DockPanel ToggleRowReturning(string label, string? hint, bool value, Action<bool> set)
+    /// <summary>ToggleRow, returning the switch so the caller can resync its state if an operation fails.</summary>
+    private ToggleSwitch ToggleRowWithSwitch(string label, string? hint, bool value, Action<bool> set)
     {
         var row = NewRow();
         var toggle = new ToggleSwitch
@@ -303,7 +305,7 @@ public sealed class SettingsWindow : HudWindow
         row.Children.Add(toggle);
         row.Children.Add(LabelBlock(label, hint));
         _body.Children.Add(row);
-        return row;
+        return toggle;
     }
 
     private void SliderRow(string label, double min, double max, double step, double value,
@@ -344,21 +346,6 @@ public sealed class SettingsWindow : HudWindow
         DockPanel.SetDock(bar, Dock.Right);
         row.Children.Add(bar);
         row.Children.Add(LabelBlock(label, null));
-        _body.Children.Add(row);
-    }
-
-    private void DropRow(string label, IReadOnlyList<string> options, int selected, Action<int> set, string? hint = null)
-    {
-        var row = NewRow();
-        var drop = new FlatDropDown(options, selected, Pal, _font, _fs - 1)
-        {
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(12, 0, 0, 0),
-        };
-        drop.Selected += set;
-        DockPanel.SetDock(drop, Dock.Right);
-        row.Children.Add(drop);
-        row.Children.Add(LabelBlock(label, hint));
         _body.Children.Add(row);
     }
 

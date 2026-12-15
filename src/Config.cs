@@ -18,12 +18,6 @@ public sealed class AppConfig
     public TraySettings Tray { get; set; } = new();
     public SectionSettings Sections { get; set; } = new();
     public LoggingSettings Logging { get; set; } = new();
-
-    public AppConfig Clone()
-    {
-        var json = JsonSerializer.Serialize(this, ConfigStore.Options);
-        return JsonSerializer.Deserialize<AppConfig>(json, ConfigStore.Options) ?? new AppConfig();
-    }
 }
 
 public sealed class GeneralSettings
@@ -124,7 +118,6 @@ public sealed class SectionSettings
     public bool RefreshRate { get; set; } = true;
     public bool PowerMode { get; set; } = true;
     public bool ChargerSession { get; set; } = true;
-    public bool ExternalMonitorBrightness { get; set; } = false;
 
     /// <summary>Refresh rates to offer. Empty = everything the driver reports.</summary>
     public int[] PreferredRefreshRates { get; set; } = Array.Empty<int>();
@@ -188,28 +181,7 @@ public static class ConfigStore
             }
             string json = File.ReadAllText(FilePath);
             var parsed = JsonSerializer.Deserialize<AppConfig>(json, Options);
-            if (parsed is null) return null;
-            var cfg = Normalize(parsed);
-
-            // Old versions stored both ASUS hardware control and display remapping here.
-            // Drop that obsolete JSON section on the first load, without touching hardware.
-            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
-            {
-                AllowTrailingCommas = true,
-                CommentHandling = JsonCommentHandling.Skip,
-            });
-            if (doc.RootElement.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var property in doc.RootElement.EnumerateObject())
-                {
-                    if (!string.Equals(property.Name, "ChargeLimit", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    Log.Info("config: removing obsolete charge-limit configuration");
-                    Save(cfg);
-                    break;
-                }
-            }
-            return cfg;
+            return parsed is null ? null : Normalize(parsed);
         }
         catch (Exception ex)
         {
@@ -235,14 +207,23 @@ public static class ConfigStore
 
     public static void Save(AppConfig cfg)
     {
+        string? tmp = null;
         try
         {
             System.IO.Directory.CreateDirectory(Directory);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(cfg, Options));
+            string json = JsonSerializer.Serialize(cfg, Options);
+            tmp = Path.Combine(Directory, $"config.{Guid.NewGuid():N}.tmp");
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, FilePath, overwrite: true);
+            tmp = null;
         }
         catch (Exception ex)
         {
             Log.Warn($"config save failed: {ex.Message}");
+            if (tmp is not null)
+            {
+                try { File.Delete(tmp); } catch { /* best-effort cleanup */ }
+            }
         }
     }
 
@@ -264,9 +245,11 @@ public static class ConfigStore
 /// window used when the Settings window itself writes the file.</summary>
 public sealed class ConfigWatcher : IDisposable
 {
+    private readonly object _gate = new();
     private readonly FileSystemWatcher _watcher;
     private readonly System.Timers.Timer _debounce = new(350) { AutoReset = false };
     private DateTime _suppressUntil = DateTime.MinValue;
+    private bool _disposed;
 
     public event Action? Changed;
 
@@ -283,23 +266,39 @@ public sealed class ConfigWatcher : IDisposable
         _watcher.Renamed += (_, _) => Kick();
         _debounce.Elapsed += (_, _) =>
         {
-            if (DateTime.UtcNow < _suppressUntil) return;
+            lock (_gate)
+            {
+                if (_disposed || DateTime.UtcNow < _suppressUntil) return;
+            }
             Changed?.Invoke();
         };
     }
 
     /// <summary>Ignore file events for a moment (we just wrote the file ourselves).</summary>
     public void Suppress(int milliseconds = 1200)
-        => _suppressUntil = DateTime.UtcNow.AddMilliseconds(milliseconds);
+    {
+        lock (_gate) _suppressUntil = DateTime.UtcNow.AddMilliseconds(milliseconds);
+    }
 
     private void Kick()
     {
-        _debounce.Stop();
-        _debounce.Start();
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _debounce.Stop();
+            _debounce.Start();
+        }
     }
 
     public void Dispose()
     {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _watcher.EnableRaisingEvents = false;
+            _debounce.Stop();
+        }
         _watcher.Dispose();
         _debounce.Dispose();
     }

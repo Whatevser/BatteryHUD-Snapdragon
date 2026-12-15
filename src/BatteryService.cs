@@ -9,15 +9,12 @@ using Microsoft.Win32.SafeHandles;
 namespace BatteryHud;
 
 public sealed record BatteryStatic(
-    string DevicePath,
     string DeviceName,
     string Manufacturer,
-    string SerialNumber,
     string Chemistry,
     uint DesignedCapacity,
     uint FullChargedCapacity,
-    uint CycleCount,
-    bool CapacityRelative);
+    uint CycleCount);
 
 public sealed record BatterySample(
     DateTime Time,
@@ -27,8 +24,6 @@ public sealed record BatterySample(
     int RateMw,          // signed: >0 charging, <0 discharging
     bool AcOnline,
     bool Charging,
-    bool Discharging,
-    bool Critical,
     bool RateKnown);
 
 /// <summary>
@@ -41,7 +36,6 @@ public sealed class BatteryService : IDisposable
 {
     private SafeFileHandle? _handle;
     private uint _tag;
-    private string _devicePath = "";
     private readonly List<BatterySample> _history = new();
     private readonly object _gate = new();
     private AppConfig _cfg;
@@ -86,8 +80,8 @@ public sealed class BatteryService : IDisposable
 
                 _handle = h;
                 _tag = tag;
-                _devicePath = path;
-                Info = ReadStatic(h, tag, path);
+                _loggedNoBattery = false;
+                Info = ReadStatic(h, tag);
                 Log.Info($"battery opened: {Info?.DeviceName} ({Info?.Manufacturer}) design={Info?.DesignedCapacity} full={Info?.FullChargedCapacity}");
                 return;
             }
@@ -160,13 +154,12 @@ public sealed class BatteryService : IDisposable
         finally { Marshal.FreeHGlobal(inBuf); Marshal.FreeHGlobal(outBuf); }
     }
 
-    private static BatteryStatic ReadStatic(SafeFileHandle h, uint tag, string path)
+    private static BatteryStatic ReadStatic(SafeFileHandle h, uint tag)
     {
         var bi = QueryInformation<Native.BATTERY_INFORMATION>(h, tag, Native.BATTERY_QUERY_INFORMATION_LEVEL.BatteryInformation);
 
         string chem = "";
         uint designed = 0, full = 0, cycles = 0;
-        bool relative = false;
         if (bi.HasValue)
         {
             var v = bi.Value;
@@ -174,15 +167,12 @@ public sealed class BatteryService : IDisposable
             designed = v.DesignedCapacity;
             full = v.FullChargedCapacity;
             cycles = v.CycleCount;
-            relative = (v.Capabilities & Native.BATTERY_CAPACITY_RELATIVE) != 0;
         }
 
         return new BatteryStatic(
-            path,
             QueryString(h, tag, Native.BATTERY_QUERY_INFORMATION_LEVEL.BatteryDeviceName),
             QueryString(h, tag, Native.BATTERY_QUERY_INFORMATION_LEVEL.BatteryManufactureName),
-            QueryString(h, tag, Native.BATTERY_QUERY_INFORMATION_LEVEL.BatterySerialNumber),
-            chem, designed, full, cycles, relative);
+            chem, designed, full, cycles);
     }
 
     private static T? QueryInformation<T>(SafeFileHandle h, uint tag, Native.BATTERY_QUERY_INFORMATION_LEVEL level)
@@ -236,7 +226,6 @@ public sealed class BatteryService : IDisposable
 
         if (_handle is { IsInvalid: false } && TryQueryStatus(out var st))
         {
-            bool relative = Info?.CapacityRelative ?? false;
             uint full = Info?.FullChargedCapacity ?? 0;
             uint cap = st.Capacity == unchecked((uint)Native.BATTERY_UNKNOWN_CAPACITY) ? 0 : st.Capacity;
 
@@ -254,24 +243,18 @@ public sealed class BatteryService : IDisposable
                 rate,
                 (st.PowerState & Native.BATTERY_POWER_ON_LINE) != 0 || acOnline,
                 (st.PowerState & Native.BATTERY_CHARGING) != 0,
-                (st.PowerState & Native.BATTERY_DISCHARGING) != 0,
-                (st.PowerState & Native.BATTERY_CRITICAL) != 0,
                 rateKnown && rate != 0);
-
-            _ = relative; // surfaced through Info.CapacityRelative for the formatter
         }
         else
         {
             // Fallback: no battery device, only the coarse system status. BatteryFlag 255
-            // means "unknown", which would otherwise read as charging *and* critical.
+            // means "unknown", which would otherwise read as charging.
             bool flagsKnown = sps.BatteryFlag != 255;
             sample = new BatterySample(
                 DateTime.Now,
                 sps.BatteryLifePercent <= 100 ? sps.BatteryLifePercent : 0,
                 0, 0, 0, acOnline,
                 flagsKnown && (sps.BatteryFlag & 8) != 0,
-                !acOnline,
-                flagsKnown && (sps.BatteryFlag & 4) != 0,
                 false);
 
             // The device may have gone away (dock/undock), so retry - but not on every poll.
@@ -293,9 +276,9 @@ public sealed class BatteryService : IDisposable
             _history.Add(sample);
             int max = Math.Max(60, _cfg.General.HistorySamples);
             if (_history.Count > max) _history.RemoveRange(0, _history.Count - max);
+            Latest = sample;
         }
 
-        Latest = sample;
         MaybeLogCsv(sample);
         return sample;
     }
@@ -316,18 +299,32 @@ public sealed class BatteryService : IDisposable
             if (!Native.DeviceIoControl(_handle, Native.IOCTL_BATTERY_QUERY_STATUS, inBuf, (uint)inSize,
                     outBuf, (uint)outSize, out uint ret, IntPtr.Zero) || ret == 0)
             {
-                // Tag changes when the battery is removed/reinserted; re-acquire once.
+                // Tag changes when the battery is removed/reinserted; re-acquire and retry once.
                 if (QueryTag(_handle, out uint newTag) && newTag != _tag)
                 {
                     _tag = newTag;
-                    Info = ReadStatic(_handle, _tag, _devicePath);
+                    Info = ReadStatic(_handle, _tag);
+                    wait.BatteryTag = _tag;
+                    Marshal.StructureToPtr(wait, inBuf, false);
+                    if (Native.DeviceIoControl(_handle, Native.IOCTL_BATTERY_QUERY_STATUS, inBuf, (uint)inSize,
+                            outBuf, (uint)outSize, out ret, IntPtr.Zero) && ret > 0)
+                    {
+                        status = Marshal.PtrToStructure<Native.BATTERY_STATUS>(outBuf);
+                        return true;
+                    }
                 }
+                // Handle went stale (e.g. sleep/resume or driver reset): close so Poll() can reopen it.
+                Close();
                 return false;
             }
             status = Marshal.PtrToStructure<Native.BATTERY_STATUS>(outBuf);
             return true;
         }
-        catch { return false; }
+        catch
+        {
+            Close();
+            return false;
+        }
         finally { Marshal.FreeHGlobal(inBuf); Marshal.FreeHGlobal(outBuf); }
     }
 
@@ -383,7 +380,7 @@ public sealed class BatteryService : IDisposable
         // Forecast to true full capacity. Hide charging ETA when an OEM cap has already
         // stopped charging, even if the smoothed rate still appears positive.
         if (rate > 0 && !s.Charging) return null;
-        double mwh = rate > 0 ? (full - s.CapacityMwh) : s.CapacityMwh;
+        double mwh = rate > 0 ? ((double)full - s.CapacityMwh) : s.CapacityMwh;
         if (rate > 0 && mwh <= 0) return TimeSpan.Zero;
         double hours = mwh / Math.Abs(rate);
         if (hours <= 0 || hours > 72) return null;
@@ -418,13 +415,16 @@ public sealed class BatteryService : IDisposable
 
     public (TimeSpan Duration, double DeltaMwh, double DeltaPercent, double AvgRateMw) SessionStats()
     {
-        var s = Latest;
-        if (s is null) return (TimeSpan.Zero, 0, 0, 0);
-        var dur = s.Time - SessionStart;
-        double dCap = s.CapacityMwh - (double)SessionStartCapacity;
-        double dPct = s.Percent - SessionStartPercent;
-        double avg = dur.TotalHours > 0.0005 ? dCap / dur.TotalHours : 0;
-        return (dur, dCap, dPct, avg);
+        lock (_gate)
+        {
+            var s = Latest;
+            if (s is null) return (TimeSpan.Zero, 0, 0, 0);
+            var dur = s.Time - SessionStart;
+            double dCap = s.CapacityMwh - (double)SessionStartCapacity;
+            double dPct = s.Percent - SessionStartPercent;
+            double avg = dur.TotalHours > 0.0005 ? dCap / dur.TotalHours : 0;
+            return (dur, dCap, dPct, avg);
+        }
     }
 
     // ----------------------------------------------------------------- csv logging

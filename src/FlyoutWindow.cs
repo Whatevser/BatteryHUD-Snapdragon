@@ -11,8 +11,6 @@ namespace BatteryHud;
 public sealed class FlyoutActions
 {
     public required Action ResetSession { get; init; }
-    /// <summary>Persist the config and apply it across the app immediately.</summary>
-    public required Action SaveConfig { get; init; }
 }
 
 public sealed class FlyoutWindow : HudWindow
@@ -27,9 +25,14 @@ public sealed class FlyoutWindow : HudWindow
     private TextBlock? _brightnessValue;
     private TrackSlider? _brightnessSlider;
     private BrightnessService.BrightnessWatcher? _brightnessWatcher;
-    private bool _suppressBrightnessEcho;
+    private int _brightnessWriteGen;
+    private volatile bool _suppressBrightnessEcho;
+    private StackPanel? _nightLightHost;
     private ToggleSwitch? _nightLightToggle;
     private bool? _nightLightKnown;
+    private StackPanel? _refreshHost;
+    private string _refreshSignature = "";
+    private TextBlock? _powerModeLabel;
     private TextBlock? _powerModeNote;
     private SegmentBar? _modeBar;
     private PowerMode? _shownMode;
@@ -51,10 +54,9 @@ public sealed class FlyoutWindow : HudWindow
 
         Deactivated += (_, _) =>
         {
-            if (FlatDropDown.AnyOpen) return;
             if (Cfg.General.CloseOnFocusLost) HideFlyout();
         };
-        SizeChanged += (_, _) => { if (IsVisible) PositionNearCursor(centreOnCursor: true); };
+        SizeChanged += (_, _) => { if (IsVisible) RepositionAtLastAnchor(centreOnPoint: true); };
         KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) HideFlyout(); };
     }
 
@@ -81,8 +83,9 @@ public sealed class FlyoutWindow : HudWindow
         if (Cfg.Sections.BatteryHealth) BuildHealth(stack, fs);
         if (Cfg.Sections.ChargerSession) BuildSessionSection(stack, fs, gap);
 
-        bool anyControl = Cfg.Sections.Brightness || Cfg.Sections.RefreshRate || Cfg.Sections.PowerMode;
-        if (anyControl) stack.Children.Add(Ui.Separator(Pal.SeparatorBrush, gap));
+        bool anyTop = Cfg.Sections.Battery || Cfg.Sections.Graph || Cfg.Sections.BatteryHealth || Cfg.Sections.ChargerSession;
+        bool anyControl = Cfg.Sections.Brightness || Cfg.Sections.NightLight || Cfg.Sections.RefreshRate || Cfg.Sections.PowerMode;
+        if (anyTop && anyControl) stack.Children.Add(Ui.Separator(Pal.SeparatorBrush, gap));
 
         if (Cfg.Sections.Brightness) SafeBuild(() => BuildBrightness(stack, fs, gap), "brightness");
         if (Cfg.Sections.NightLight) SafeBuild(() => BuildNightLight(stack, fs, gap), "night light");
@@ -155,7 +158,8 @@ public sealed class FlyoutWindow : HudWindow
 
     private void BuildSessionSection(Panel host, double fs, double gap)
     {
-        host.Children.Add(Ui.Separator(Pal.SeparatorBrush, gap * 0.8));
+        if (Cfg.Sections.Battery || Cfg.Sections.Graph || Cfg.Sections.BatteryHealth)
+            host.Children.Add(Ui.Separator(Pal.SeparatorBrush, gap * 0.8));
         var row = Row(0);
 
         var reset = new PillButton("Reset", Pal, _font, fs - 1, () => _actions.ResetSession(),
@@ -210,12 +214,19 @@ public sealed class FlyoutWindow : HudWindow
         void Push(double v)
         {
             int target = (int)Math.Round(v);
+            int gen = System.Threading.Interlocked.Increment(ref _brightnessWriteGen);
             _suppressBrightnessEcho = true;
-            System.Threading.Tasks.Task.Run(() =>
+            System.Threading.Tasks.Task.Run(async () =>
             {
-                BrightnessService.SetInternal(target);
-                // Let the WMI event for our own write pass before listening again.
-                System.Threading.Tasks.Task.Delay(400).ContinueWith(_ => _suppressBrightnessEcho = false);
+                try { BrightnessService.SetInternal(target); }
+                finally
+                {
+                    // Let the WMI event for our own write pass before listening again,
+                    // but only unmask if no newer drag write has superseded this one.
+                    await System.Threading.Tasks.Task.Delay(400).ConfigureAwait(false);
+                    if (System.Threading.Volatile.Read(ref _brightnessWriteGen) == gen)
+                        _suppressBrightnessEcho = false;
+                }
             });
         }
 
@@ -247,7 +258,19 @@ public sealed class FlyoutWindow : HudWindow
 
     private void BuildNightLight(Panel host, double fs, double gap)
     {
+        _nightLightHost = new StackPanel();
+        host.Children.Add(_nightLightHost);
+        PopulateNightLight(fs, gap);
+    }
+
+    private void PopulateNightLight(double fs, double gap)
+    {
+        if (_nightLightHost is null) return;
+        _nightLightHost.Children.Clear();
+        _nightLightToggle = null;
+
         var state = NightLightService.IsEnabled();
+        _nightLightKnown = state;
 
         if (state is null)
         {
@@ -263,7 +286,7 @@ public sealed class FlyoutWindow : HudWindow
                 "Night light has to be enabled once in Settings before it can be toggled here");
             DockPanel.SetDock(open, Dock.Right);
             row.Children.Add(open);
-            host.Children.Add(row);
+            _nightLightHost.Children.Add(row);
             return;
         }
 
@@ -291,15 +314,29 @@ public sealed class FlyoutWindow : HudWindow
         DockPanel.SetDock(toggle, Dock.Right);
         toggleRow.Children.Add(toggle);
 
-        host.Children.Add(toggleRow);
-
+        _nightLightHost.Children.Add(toggleRow);
         _nightLightToggle = toggle;
-        _nightLightKnown = state;
     }
 
     private void BuildRefreshRate(Panel host, double fs, double gap)
     {
+        _refreshHost = new StackPanel();
+        host.Children.Add(_refreshHost);
+        SyncRefreshRates(force: true);
+    }
+
+    private void SyncRefreshRates(bool force = false)
+    {
+        if (_refreshHost is null) return;
         var displays = DisplayService.Enumerate();
+        string sig = string.Join(";", displays.Select(d =>
+            $"{d.DeviceName}|{d.FriendlyName}|{d.IsPrimary}|{d.CurrentHz}|{string.Join(",", d.AvailableHz)}"));
+        if (!force && sig == _refreshSignature) return;
+        _refreshSignature = sig;
+
+        _refreshHost.Children.Clear();
+        double fs = Cfg.Appearance.FontSize;
+        double gap = Cfg.Appearance.RowSpacing;
 
         foreach (var d in displays)
         {
@@ -326,7 +363,11 @@ public sealed class FlyoutWindow : HudWindow
                 {
                     // Track the rate actually in force, so a later rejected change reverts
                     // to it rather than to whatever was active when the flyout was built.
-                    if (DisplayService.SetRefreshRate(device, rates[i])) selected = i;
+                    if (DisplayService.SetRefreshRate(device, rates[i]))
+                    {
+                        selected = i;
+                        _refreshSignature = ""; // force refresh next open
+                    }
                     else bar.Select(selected, Pal, raise: false);
                 }
                 catch (Exception ex)
@@ -339,7 +380,7 @@ public sealed class FlyoutWindow : HudWindow
             DockPanel.SetDock(bar, Dock.Right);
             row.Children.Add(bar);
 
-            host.Children.Add(row);
+            _refreshHost.Children.Add(row);
         }
     }
 
@@ -359,11 +400,12 @@ public sealed class FlyoutWindow : HudWindow
         _modesSupported = supported;
         var current = PowerModeService.ReadEffective();
 
-        var row = Row(supported ? 2 : gap);
+        var row = Row(2);
         var label = Ui.Text("Power mode", Pal.ForegroundBrush, fs, _font);
         label.Opacity = supported ? 1 : 0.5;
         DockPanel.SetDock(label, Dock.Left);
         row.Children.Add(label);
+        _powerModeLabel = label;
 
         var order = PowerModeService.Order;
         int selected = current is null ? -1 : order.ToList().IndexOf(current.Value);
@@ -379,13 +421,28 @@ public sealed class FlyoutWindow : HudWindow
             try
             {
                 var mode = order[i];
-                _shownMode = mode;
-                if (!PowerModeService.ApplyToCurrentSource(mode) && _powerModeNote is not null)
-                    _powerModeNote.Text = "Windows refused the change — see batteryhud.log.";
+                if (PowerModeService.ApplyToCurrentSource(mode))
+                {
+                    _shownMode = mode;
+                    UpdatePowerModeNote();
+                }
+                else
+                {
+                    var actual = PowerModeService.ReadEffective() ?? _shownMode;
+                    _shownMode = actual;
+                    int revert = actual is null ? -1 : order.ToList().IndexOf(actual.Value);
+                    bar.Select(revert, Pal, raise: false);
+                    if (_powerModeNote is not null)
+                        _powerModeNote.Text = "Windows refused the change — see batteryhud.log.";
+                }
             }
             catch (Exception ex)
             {
                 Log.Warn($"power mode select: {ex}");
+                var actual = PowerModeService.ReadEffective() ?? _shownMode;
+                _shownMode = actual;
+                int revert = actual is null ? -1 : order.ToList().IndexOf(actual.Value);
+                bar.Select(revert, Pal, raise: false);
                 if (_powerModeNote is not null) _powerModeNote.Text = "Could not change the power mode.";
             }
         };
@@ -400,23 +457,38 @@ public sealed class FlyoutWindow : HudWindow
         _powerModeNote.TextWrapping = TextWrapping.Wrap;
         _powerModeNote.Opacity = 0.75;
         _powerModeNote.Margin = new Thickness(0, 0, 0, gap);
-        if (!supported)
+        UpdatePowerModeNote();
+        host.Children.Add(_powerModeNote);
+    }
+
+    private void UpdatePowerModeNote()
+    {
+        if (_powerModeNote is null) return;
+        if (!_modesSupported)
+        {
             _powerModeNote.Text = $"Windows only applies power modes on top of the Balanced plan. "
                                 + $"Active plan is \"{PowerModeService.ActivePlanName()}\" — switch it back in Control Panel.";
-        host.Children.Add(_powerModeNote);
+            return;
+        }
+        bool ac = _battery.Latest?.AcOnline ?? true;
+        _shownAc = ac;
+        _powerModeNote.Text = ac ? "Applies while plugged in" : "Applies while on battery";
     }
 
     /// <summary>
     /// Re-reads everything that something else can change behind our back, and pushes it
-    /// into the controls. Called every tick and again on open, so the panel never shows a
-    /// stale value after night light fires on schedule or the power mode is changed in
-    /// Settings. Brightness is not in here: it arrives by WMI event instead of polling.
+    /// into the controls. Brightness and display enumeration are refreshed on open only;
+    /// while open, brightness arrives via WMI event rather than 1 Hz polling.
     /// </summary>
-    private void RefreshLiveState()
+    private void RefreshLiveState(bool onOpen)
     {
         SyncNightLight();
         SyncPowerMode();
-        SyncBrightness();
+        if (onOpen)
+        {
+            SyncBrightness();
+            SyncRefreshRates();
+        }
     }
 
     /// <summary>
@@ -443,9 +515,20 @@ public sealed class FlyoutWindow : HudWindow
     /// <summary>Keeps the switch honest when night light is changed elsewhere, or by schedule.</summary>
     private void SyncNightLight()
     {
-        if (_nightLightToggle is null) return;
+        if (_nightLightHost is null) return;
         var live = NightLightService.IsEnabled();
-        if (live is null || live == _nightLightKnown) return;
+        if (_nightLightToggle is null)
+        {
+            // User may have just enabled night light in Settings after clicking "Set up".
+            if (live is not null) PopulateNightLight(Cfg.Appearance.FontSize, Cfg.Appearance.RowSpacing);
+            return;
+        }
+        if (live is null)
+        {
+            PopulateNightLight(Cfg.Appearance.FontSize, Cfg.Appearance.RowSpacing);
+            return;
+        }
+        if (live == _nightLightKnown) return;
         _nightLightKnown = live;
         _nightLightToggle.IsOn = live.Value;
     }
@@ -457,6 +540,16 @@ public sealed class FlyoutWindow : HudWindow
     private void SyncPowerMode()
     {
         if (_modeBar is null) return;
+
+        bool supported = PowerModeService.BasePlanSupportsModes();
+        if (supported != _modesSupported)
+        {
+            _modesSupported = supported;
+            _modeBar.IsEnabled = supported;
+            _modeBar.Opacity = supported ? 1 : 0.4;
+            if (_powerModeLabel is not null) _powerModeLabel.Opacity = supported ? 1 : 0.5;
+            UpdatePowerModeNote();
+        }
 
         var live = PowerModeService.ReadEffective();
         if (live is not null && live != _shownMode)
@@ -470,8 +563,7 @@ public sealed class FlyoutWindow : HudWindow
         if (_shownAc != ac)
         {
             _shownAc = ac;
-            if (_powerModeNote is not null && _modesSupported)
-                _powerModeNote.Text = ac ? "Applies while plugged in" : "Applies while on battery";
+            if (_modesSupported) UpdatePowerModeNote();
         }
     }
 
@@ -488,11 +580,12 @@ public sealed class FlyoutWindow : HudWindow
 
         // Display actual battery percentage, without cap-based rescaling.
         double shown = s.Percent;
+        int shownRounded = (int)Math.Round(shown);
 
-        if (_percentText is not null) _percentText.Text = $"{shown:0}%";
+        if (_percentText is not null) _percentText.Text = $"{shownRounded}%";
 
         string state = s.Charging ? "Charging"
-            : s.AcOnline && shown >= 99 ? "Full"
+            : s.AcOnline && shownRounded >= 99 ? "Full"
             : s.AcOnline ? "Plugged in"
             : "On battery";
         if (_stateText is not null) _stateText.Text = state;
@@ -557,7 +650,7 @@ public sealed class FlyoutWindow : HudWindow
             _spark.SetValues(values.TakeLast(240));
         }
 
-        RefreshLiveState();
+        RefreshLiveState(onOpen: false);
 
         if (_sessionText is not null)
         {
@@ -573,12 +666,13 @@ public sealed class FlyoutWindow : HudWindow
 
     public void ShowFlyout()
     {
+        CaptureAnchorPoint();
         Left = -20000;
         Top = -20000;
-        RefreshLiveState();
+        RefreshLiveState(onOpen: true);
         Show();
         Activate();
-        Dispatcher.BeginInvoke(new Action(() => PositionNearCursor(centreOnCursor: true)), DispatcherPriority.Loaded);
+        Dispatcher.BeginInvoke(new Action(() => RepositionAtLastAnchor(centreOnPoint: true)), DispatcherPriority.Loaded);
     }
 
     public void HideFlyout()

@@ -4,7 +4,6 @@ using System.Linq;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -159,6 +158,7 @@ public sealed class TrackSlider : FrameworkElement
         MouseLeftButtonDown += OnDown;
         MouseMove += OnMove;
         MouseLeftButtonUp += OnUp;
+        LostMouseCapture += (_, _) => { _dragging = false; InvalidateVisual(); };
         MouseWheel += OnWheel;
         MouseEnter += (_, _) => { _hover = true; InvalidateVisual(); };
         MouseLeave += (_, _) => { _hover = false; InvalidateVisual(); };
@@ -199,8 +199,26 @@ public sealed class TrackSlider : FrameworkElement
 
     private void OnWheel(object s, MouseWheelEventArgs e)
     {
+        int dir = e.Delta > 0 ? 1 : -1;
         double delta = Step > 0 ? Step : (Maximum - Minimum) / 20.0;
-        Value = Value + (e.Delta > 0 ? delta : -delta);
+        if (DiscreteValues is { Length: > 0 })
+        {
+            double candidate = Clamp(Value + dir * delta);
+            if (Math.Abs(candidate - Value) < 0.0001)
+            {
+                // Step is smaller than half the gap between sparse discrete levels; advance one notch.
+                int cur = Array.IndexOf(DiscreteValues, (int)Math.Round(Value));
+                if (cur < 0)
+                    cur = Array.IndexOf(DiscreteValues, DiscreteValues.OrderBy(x => Math.Abs(x - Value)).First());
+                int next = Math.Clamp(cur + dir, 0, DiscreteValues.Length - 1);
+                candidate = DiscreteValues[next];
+            }
+            Value = candidate;
+        }
+        else
+        {
+            Value = Value + dir * delta;
+        }
         Preview?.Invoke(Value);
         Committed?.Invoke(Value);
         e.Handled = true;
@@ -339,88 +357,6 @@ public sealed class PillButton : Border
 
 // ---------------------------------------------------------------------------
 
-/// <summary>Minimal drop-down for the power plan list.</summary>
-public sealed class FlatDropDown : Border
-{
-    private readonly TextBlock _label;
-    private readonly Popup _popup = new() { StaysOpen = false, AllowsTransparency = true, Placement = PlacementMode.Bottom };
-
-    public event Action<int>? Selected;
-
-    /// <summary>Number of dropdowns currently expanded anywhere in the app.</summary>
-    public static int OpenCount { get; private set; }
-    public static bool AnyOpen => OpenCount > 0;
-
-    public FlatDropDown(IReadOnlyList<string> items, int selectedIndex, Palette pal, FontFamily font, double fontSize)
-    {
-        Background = pal.ControlFillBrush;
-        CornerRadius = new CornerRadius(6);
-        Padding = new Thickness(9, 4, 7, 5);
-        Cursor = Cursors.Hand;
-
-        _label = Ui.Text(selectedIndex >= 0 && selectedIndex < items.Count ? items[selectedIndex] : "—",
-            pal.ForegroundBrush, fontSize, font);
-        _label.MaxWidth = 150;
-
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(_label);
-        row.Children.Add(Ui.Text("  ⌄", pal.SubtleBrush, fontSize, font));
-
-        // The popup is parented into the tree so PlacementTarget resolves reliably.
-        var container = new Grid();
-        container.Children.Add(row);
-        container.Children.Add(_popup);
-        Child = container;
-
-        _popup.Opened += (_, _) => OpenCount++;
-        _popup.Closed += (_, _) => OpenCount = Math.Max(0, OpenCount - 1);
-
-        var list = new StackPanel();
-        for (int i = 0; i < items.Count; i++)
-        {
-            int index = i;
-            var item = new Border
-            {
-                Padding = new Thickness(10, 6, 10, 6),
-                Cursor = Cursors.Hand,
-                Background = Brushes.Transparent,
-                CornerRadius = new CornerRadius(5),
-                Child = Ui.Text(items[i], pal.ForegroundBrush, fontSize, font),
-            };
-            item.MouseEnter += (_, _) => item.Background = pal.ControlFillHoverBrush;
-            item.MouseLeave += (_, _) => item.Background = Brushes.Transparent;
-            item.MouseLeftButtonUp += (_, e) =>
-            {
-                e.Handled = true;
-                _popup.IsOpen = false;
-                _label.Text = items[index];
-                Selected?.Invoke(index);
-            };
-            list.Children.Add(item);
-        }
-
-        var shellColor = Color.FromRgb(0x24, 0x24, 0x24);
-        _popup.Child = new Border
-        {
-            Background = new SolidColorBrush(shellColor),
-            BorderBrush = pal.SeparatorBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(4),
-            Child = new ScrollViewer { MaxHeight = 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = list },
-        };
-        _popup.PlacementTarget = this;
-
-        MouseEnter += (_, _) => Background = pal.ControlFillHoverBrush;
-        MouseLeave += (_, _) => Background = pal.ControlFillBrush;
-        MouseLeftButtonUp += (_, e) => { e.Handled = true; _popup.IsOpen = !_popup.IsOpen; };
-    }
-
-    public void SetLabel(string text) => _label.Text = text;
-}
-
-// ---------------------------------------------------------------------------
-
 /// <summary>Battery level bar with rounded ends.</summary>
 public sealed class LevelBar : FrameworkElement
 {
@@ -480,6 +416,7 @@ public sealed class ToggleSwitch : FrameworkElement
 {
     private bool _hover;
     private bool _on;
+    private bool _pressed;
 
     public Color OnColor { get; set; } = Colors.DodgerBlue;
     public Color OffColor { get; set; } = Color.FromArgb(0x40, 0x80, 0x80, 0x80);
@@ -500,14 +437,17 @@ public sealed class ToggleSwitch : FrameworkElement
         Cursor = Cursors.Hand;
         HorizontalAlignment = HorizontalAlignment.Right;
         VerticalAlignment = VerticalAlignment.Center;
+        MouseLeftButtonDown += (_, e) => { _pressed = true; e.Handled = true; };
         MouseLeftButtonUp += (_, e) =>
         {
+            if (!_pressed) return;
+            _pressed = false;
             e.Handled = true;
             IsOn = !IsOn;
             Toggled?.Invoke(IsOn);
         };
         MouseEnter += (_, _) => { _hover = true; InvalidateVisual(); };
-        MouseLeave += (_, _) => { _hover = false; InvalidateVisual(); };
+        MouseLeave += (_, _) => { _hover = false; _pressed = false; InvalidateVisual(); };
     }
 
     protected override void OnRender(DrawingContext dc)

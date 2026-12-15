@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using Microsoft.Win32;
 
 namespace BatteryHud;
 
@@ -36,8 +35,6 @@ public static class PowerModeService
 
     /// <summary>The stock Balanced base plan. Overlays only work on top of this.</summary>
     public static readonly Guid SchemeBalanced = new("381b4222-f694-41f0-9685-ff5bb260df2e");
-
-    private const string SchemesKey = @"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes";
 
     private static bool? _apiAvailable;
 
@@ -157,7 +154,7 @@ public static class PowerModeService
     // ------------------------------------------------------------------ writing
 
     /// <summary>Reads the mode that was last *set*, as opposed to the one in force.</summary>
-    public static PowerMode? ReadActual()
+    private static PowerMode? ReadActual()
     {
         try
         {
